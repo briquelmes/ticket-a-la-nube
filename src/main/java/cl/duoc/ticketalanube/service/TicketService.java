@@ -1,10 +1,13 @@
 package cl.duoc.ticketalanube.service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -28,17 +31,14 @@ public class TicketService {
 	private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z0-9_-]{1,60}");
 
 	private final AwsS3Service s3Service;
-	private final EfsService efsService;
 	private final TicketPdfService pdfService;
 	private final ObjectMapper objectMapper;
 
 	@Value("${ticket.storage.bucket}")
 	private String bucket;
 
-	public TicketService(AwsS3Service s3Service, EfsService efsService, TicketPdfService pdfService,
-			ObjectMapper objectMapper) {
+	public TicketService(AwsS3Service s3Service, TicketPdfService pdfService, ObjectMapper objectMapper) {
 		this.s3Service = s3Service;
-		this.efsService = efsService;
 		this.pdfService = pdfService;
 		this.objectMapper = objectMapper;
 	}
@@ -84,6 +84,31 @@ public class TicketService {
 		return s3Service.download(requireBucket(), readTicket(ticketId).objectKey());
 	}
 
+	public byte[] downloadByEventOrUser(String eventId, String userId) {
+		boolean hasEventId = eventId != null && !eventId.isBlank();
+		boolean hasUserId = userId != null && !userId.isBlank();
+		if (hasEventId == hasUserId) {
+			throw new InvalidTicketException("Indica exactamente uno de estos filtros: eventId o userId");
+		}
+
+		List<TicketResponse> tickets = history(hasEventId ? eventId : null, hasUserId ? userId : null, null);
+		if (tickets.isEmpty()) {
+			throw new TicketNotFoundException(hasEventId ? "eventId=" + eventId : "userId=" + userId);
+		}
+
+		try (ByteArrayOutputStream output = new ByteArrayOutputStream();
+				ZipOutputStream zip = new ZipOutputStream(output)) {
+			for (TicketResponse ticket : tickets) {
+				zip.putNextEntry(new ZipEntry(ticket.id() + ".pdf"));
+				zip.write(s3Service.download(requireBucket(), ticket.objectKey()));
+				zip.closeEntry();
+			}
+			return output.toByteArray();
+		} catch (IOException exception) {
+			throw new StorageException("No se pudo preparar el archivo ZIP de tickets", 500, exception);
+		}
+	}
+
 	public TicketResponse update(String ticketId, UpdateTicketRequest request) {
 		TicketResponse current = readTicket(ticketId);
 		if (request == null) {
@@ -104,13 +129,11 @@ public class TicketService {
 				ticketKey(request.eventId(), request.userId(), current.id()));
 		String bucketName = requireBucket();
 		byte[] pdf = pdfService.generate(updated);
-		efsService.save(updated.objectKey(), pdf);
 		s3Service.upload(bucketName, updated.objectKey(), pdf, "application/pdf");
 		s3Service.upload(bucketName, metadataKey(updated.id()), serialize(updated), "application/json");
 
 		if (!current.objectKey().equals(updated.objectKey())) {
 			s3Service.delete(bucketName, current.objectKey());
-			efsService.delete(current.objectKey());
 		}
 		return updated;
 	}
@@ -119,7 +142,6 @@ public class TicketService {
 		TicketResponse ticket = readTicket(ticketId);
 		s3Service.delete(requireBucket(), ticket.objectKey());
 		s3Service.delete(requireBucket(), metadataKey(ticket.id()));
-		efsService.delete(ticket.objectKey());
 	}
 
 	public EventStatisticsResponse statistics(String eventId) {
@@ -136,7 +158,6 @@ public class TicketService {
 	private void saveTicket(TicketResponse ticket) {
 		String bucketName = requireBucket();
 		byte[] pdf = pdfService.generate(ticket);
-		efsService.save(ticket.objectKey(), pdf);
 		s3Service.upload(bucketName, ticket.objectKey(), pdf, "application/pdf");
 		s3Service.upload(bucketName, metadataKey(ticket.id()), serialize(ticket), "application/json");
 	}

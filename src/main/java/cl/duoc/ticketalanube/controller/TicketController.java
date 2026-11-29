@@ -46,6 +46,18 @@ public class TicketController {
 		return ticketService.history(eventId, userId, status);
 	}
 
+	@GetMapping("/download")
+	public ResponseEntity<byte[]> downloadByEventOrUser(
+			@RequestParam(required = false) String eventId,
+			@RequestParam(required = false) String userId) {
+		byte[] content = ticketService.downloadByEventOrUser(eventId, userId);
+		return ResponseEntity.ok()
+				.contentType(MediaType.parseMediaType("application/zip"))
+				.header(HttpHeaders.CONTENT_DISPOSITION,
+						ContentDisposition.attachment().filename("tickets.zip").build().toString())
+				.body(content);
+	}
+
 	@GetMapping("/{ticketId}/download")
 	public ResponseEntity<byte[]> download(@PathVariable String ticketId) {
 		byte[] content = ticketService.download(ticketId);

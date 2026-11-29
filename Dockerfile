@@ -10,5 +10,4 @@ COPY --from=buildstage /app/target/ticket-a-la-nube-1.0.0.jar /app/app.jar
 
 EXPOSE 8080
 
-RUN mkdir -p /app/efs
 CMD ["java", "-jar", "/app/app.jar"]
