@@ -33,6 +33,8 @@ El microservicio requiere un token de acceso Bearer valido en todas las rutas y 
 
 Base URL: `/api/tickets`
 
+Todas las rutas requieren un token de acceso válido mediante el encabezado `Authorization: Bearer <token-de-acceso>`. Obtén el token desde el cliente OAuth configurado; no guardes tokens ni secretos en el repositorio.
+
 | Metodo | Ruta | Funcion |
 |---|---|---|
 | `POST` | `/api/tickets` | Genera un ticket PDF y lo guarda en S3 |
