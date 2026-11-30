@@ -27,6 +27,8 @@ La aplicacion requiere credenciales AWS disponibles mediante el proveedor estand
 | `S3_BUCKET` | Bucket de S3 para guardar tickets y metadatos | Nombre del bucket del laboratorio |
 | `AWS_REGION` | Region del bucket de S3 | `us-east-1` |
 
+El microservicio requiere un token de acceso Bearer valido en todas las rutas y valida su firma, emisor y vigencia. API Gateway valida la audiencia del token antes de reenviar la solicitud. No se asignan roles porque el flujo Client Credentials usado en esta entrega solo requiere autenticar la aplicacion; el secreto de Postman no se instala en el backend. El emisor y la URL de claves publicas se configuran directamente en `application.properties`.
+
 ## API
 
 Base URL: `/api/tickets`
@@ -87,8 +89,8 @@ Configura estos GitHub Actions repository secrets antes de ejecutar el workflow:
 | `AWS_SESSION_TOKEN` | Session token vigente de AWS Academy |
 | `AWS_REGION` | Region de EC2 y S3 |
 | `S3_BUCKET` | Nombre exacto del bucket |
-
 Las credenciales de AWS Academy son temporales; actualiza los tres secrets de AWS cuando se renueve la sesion del laboratorio. Nunca guardes esas credenciales ni la clave PEM en el repositorio.
+El secreto de cliente usado por Postman no debe agregarse al contenedor ni al repositorio.
 
 El grupo de seguridad de EC2 debe permitir SSH desde el runner de GitHub y TCP 8080 desde el origen autorizado para las pruebas.
 
