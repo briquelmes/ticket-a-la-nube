@@ -1,4 +1,4 @@
-name: Build and deploy Ticket a la Nube
+name: Build and deploy Ticket Producer & Consumer
 
 on:
   push:
@@ -16,15 +16,20 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
           cache: maven
 
-      - name: Run tests
-        run: bash ./mvnw -B clean verify
+      - name: Test ticket-producer
+        working-directory: ticket-producer
+        run: mvn -B clean verify
+
+      - name: Test ticket-consumer
+        working-directory: ticket-consumer
+        run: mvn -B clean verify
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -32,14 +37,23 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push Docker image
+      - name: Build and push ticket-producer
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ./ticket-producer
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-a-la-nube:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-a-la-nube:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-producer:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-producer:${{ github.sha }}
+
+      - name: Build and push ticket-consumer
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ticket-consumer
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-consumer:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/ticket-consumer:${{ github.sha }}
 
   deploy-to-ec2:
     needs: build-and-publish
@@ -51,35 +65,37 @@ jobs:
           EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          test -n "$EC2_SSH_KEY"
-          test -n "$EC2_KNOWN_HOSTS"
           install -m 700 -d "$HOME/.ssh"
           printf '%s\n' "$EC2_SSH_KEY" > "$HOME/.ssh/ec2_key"
           printf '%s\n' "$EC2_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/ec2_key" "$HOME/.ssh/known_hosts"
 
-      - name: Send AWS configuration and deploy
+      - name: Deploy both microservices to EC2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
           AWS_REGION: ${{ secrets.AWS_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          ORACLE_DB_URL: ${{ secrets.ORACLE_DB_URL }}
+          ORACLE_DB_USER: ${{ secrets.ORACLE_DB_USER }}
+          ORACLE_DB_PASSWORD: ${{ secrets.ORACLE_DB_PASSWORD }}
           EC2_HOST: ${{ secrets.EC2_HOST }}
           USER_SERVER: ${{ secrets.USER_SERVER }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
-          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION S3_BUCKET EC2_HOST USER_SERVER DOCKERHUB_USERNAME; do
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION S3_BUCKET ORACLE_DB_URL ORACLE_DB_USER ORACLE_DB_PASSWORD EC2_HOST USER_SERVER DOCKERHUB_USERNAME; do
             if [ -z "${!name}" ]; then
-              echo "Required GitHub secret is missing: $name" >&2
+              echo "Falta el secret en GitHub: $name" >&2
               exit 1
             fi
           done
 
-          image="${DOCKERHUB_USERNAME}/ticket-a-la-nube:${GITHUB_SHA}"
-          aws_env_file="$RUNNER_TEMP/ticket-a-la-nube.env"
-          trap 'rm -f "$aws_env_file"' EXIT
+          producer_image="${DOCKERHUB_USERNAME}/ticket-producer:${GITHUB_SHA}"
+          consumer_image="${DOCKERHUB_USERNAME}/ticket-consumer:${GITHUB_SHA}"
+          env_file="$RUNNER_TEMP/tickets.env"
+          trap 'rm -f "$env_file"' EXIT
 
           umask 077
           printf '%s\n' \
@@ -88,32 +104,57 @@ jobs:
             "AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN}" \
             "AWS_REGION=${AWS_REGION}" \
             "S3_BUCKET=${S3_BUCKET}" \
-            > "$aws_env_file"
+            "ORACLE_DB_URL=${ORACLE_DB_URL}" \
+            "ORACLE_DB_USER=${ORACLE_DB_USER}" \
+            "ORACLE_DB_PASSWORD=${ORACLE_DB_PASSWORD}" \
+            "RABBITMQ_HOST=rabbitmq" \
+            "RABBITMQ_PORT=5672" \
+            "RABBITMQ_USER=guest" \
+            "RABBITMQ_PASS=guest" \
+            > "$env_file"
 
-          scp -i "$HOME/.ssh/ec2_key" \
-            "$aws_env_file" \
-            "${USER_SERVER}@${EC2_HOST}:/tmp/ticket-a-la-nube.env"
+          scp -i "$HOME/.ssh/ec2_key" "$env_file" "${USER_SERVER}@${EC2_HOST}:/tmp/tickets.env"
 
           ssh -i "$HOME/.ssh/ec2_key" "${USER_SERVER}@${EC2_HOST}" \
-            bash -s -- "$image" <<'REMOTE'
+            bash -s -- "$producer_image" "$consumer_image" "$USER_SERVER" <<'REMOTE'
           set -euo pipefail
-          image="$1"
-          aws_env_file=/tmp/ticket-a-la-nube.env
-          trap 'sudo rm -f "$aws_env_file"' EXIT
-          sudo chmod 600 "$aws_env_file"
+          producer_image="$1"
+          consumer_image="$2"
+          user_server="$3"
+          env_file=/tmp/tickets.env
+          wallet_dir="/home/${user_server}/oracle-wallet"
 
-          sudo docker pull "$image"
-          if sudo docker inspect ticket-a-la-nube >/dev/null 2>&1; then
-            sudo docker rm -f ticket-a-la-nube
-          fi
+          trap 'sudo rm -f "$env_file"' EXIT
+          sudo chmod 600 "$env_file"
+
+          sudo docker network inspect ticket-net >/dev/null 2>&1 || sudo docker network create ticket-net
+
+          sudo docker pull "$producer_image"
+          sudo docker pull "$consumer_image"
+
+          for container in ticket-a-la-nube ticket-producer ticket-consumer; do
+            if sudo docker inspect "$container" >/dev/null 2>&1; then
+              sudo docker rm -f "$container"
+            fi
+          done
+
           sudo docker run -d \
-            --name ticket-a-la-nube \
+            --name ticket-producer \
+            --network ticket-net \
             --restart unless-stopped \
             -p 8080:8080 \
-            --env-file "$aws_env_file" \
-            "$image"
-          sudo docker ps --filter name=ticket-a-la-nube
-          sudo docker logs --tail 30 ticket-a-la-nube
-          REMOTE
+            -v "${wallet_dir}:/app/wallet:ro" \
+            --env-file "$env_file" \
+            "$producer_image"
 
-          rm -f "$aws_env_file"
+          sudo docker run -d \
+            --name ticket-consumer \
+            --network ticket-net \
+            --restart unless-stopped \
+            -p 8081:8081 \
+            -v "${wallet_dir}:/app/wallet:ro" \
+            --env-file "$env_file" \
+            "$consumer_image"
+
+          sudo docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+          REMOTE
