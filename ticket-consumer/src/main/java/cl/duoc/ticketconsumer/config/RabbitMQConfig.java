@@ -1,7 +1,9 @@
 package cl.duoc.ticketconsumer.config;
 
+import java.util.HashMap;
 import java.util.Map;
 
+import cl.duoc.ticketconsumer.dto.TicketQueueMessage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -12,6 +14,8 @@ import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
+import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -72,7 +76,18 @@ public class RabbitMQConfig {
         ObjectMapper messageMapper = objectMapper.copy()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        return new Jackson2JsonMessageConverter(messageMapper);
+
+        Jackson2JsonMessageConverter converter = new Jackson2JsonMessageConverter(messageMapper);
+        DefaultJackson2JavaTypeMapper typeMapper = new DefaultJackson2JavaTypeMapper();
+        typeMapper.setTypePrecedence(Jackson2JavaTypeMapper.TypePrecedence.INFERRED);
+        typeMapper.setTrustedPackages("cl.duoc.ticketconsumer.dto", "cl.duoc.ticketalanube.dto");
+
+        Map<String, Class<?>> idClassMapping = new HashMap<>();
+        idClassMapping.put("cl.duoc.ticketalanube.dto.TicketQueueMessage", TicketQueueMessage.class);
+        typeMapper.setIdClassMapping(idClassMapping);
+
+        converter.setJavaTypeMapper(typeMapper);
+        return converter;
     }
 
     @Bean
